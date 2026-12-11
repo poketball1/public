@@ -187,11 +187,19 @@ public/
 ├─ examples/
 │  └─ codex-config.toml
 ├─ skills/
-│  └─ codex-bg/
+│  ├─ codex-bg/
+│  │  ├─ SKILL.md
+│  │  └─ scripts/
+│  │     ├─ run.mjs
+│  │     └─ run.test.mjs
+│  └─ hand-bg/
 │     ├─ SKILL.md
+│     ├─ hand-runner-rules.md
 │     └─ scripts/
-│        ├─ run.mjs
-│        └─ run.test.mjs
+│        ├─ hand-relay.sh
+│        ├─ hand-relay-first.tmpl
+│        ├─ hand-relay-next.tmpl
+│        └─ hand-relay.test.mjs
 └─ bridge/
    ├─ claude-coder-mcp/
    │  ├─ package.json
@@ -209,11 +217,14 @@ public/
 
 | 파일 | 역할 |
 | --- | --- |
-| `install.sh` | 기본 설치는 skill과 reverse MCP를 설치하고, `--only codex-bg`는 skill runtime만 복사 |
+| `install.sh` | 기본 설치는 두 skill과 reverse MCP를 설치하고, `--only codex-bg`/`--only hand-bg`는 skill runtime만 복사 |
 | `skills/codex-bg/SKILL.md` | Claude main → Codex helper 호출 계약 |
 | `skills/codex-bg/scripts/run.mjs` | Node 20 built-in만 사용하는 foreground `health`, `run`, `resume`, `status` CLI |
+| `skills/hand-bg/SKILL.md` | `/hand-bg` — 손 이어달리기 발주 계약 (§27) |
+| `skills/hand-bg/hand-runner-rules.md` | 이어달리기 주자 규칙: 문서 칸·깨기·주장 표지·머리 줄·손 몫이 아닌 것 |
+| `skills/hand-bg/scripts/hand-relay.sh` | 바통 launcher: 다리마다 새 손을 띄우고 머리 줄로 수렴 판정 (§27.4) |
 | `delegation-stack.md` | 사장·직원·감리 운영 규칙과 자기 환경으로의 이식 지침 |
-| `skills/codex-bg/scripts/run.test.mjs`, `tests/install.test.mjs` | 모델 호출 없이 실행·실패·설치 보존을 검증하는 Node 테스트 |
+| `skills/codex-bg/scripts/run.test.mjs`, `skills/hand-bg/scripts/hand-relay.test.mjs`, `tests/install.test.mjs` | 모델 호출 없이 실행·실패·설치 보존을 검증하는 Node 테스트 |
 | `source-material/2026-09-15/` | AIR 위임 스택 원문 snapshot. 공개 helper의 설치용 runtime과 구분 |
 | `keepwarm/` | 별도의 Claude prompt cache keep-warm 재현 가이드와 스크립트 |
 | `bridge/claude-coder-mcp/server.mjs` | Codex에 Claude read/write/resume tool 제공 |
@@ -226,6 +237,8 @@ public/
 public판에는 credential 파일이 없다. 현재 WSL 사용자가 각 CLI에 직접 로그인한
 상태를 사용한다. `--only codex-bg` 설치는 reverse MCP, Codex TOML, Claude CLI
 검사를 건드리지 않고 skill runtime(`SKILL.md`와 `scripts/run.mjs`)만 다룬다.
+`--only hand-bg` 설치도 같은 경계에서 hand-bg runtime만 다루며, 형제 codex-bg
+skill의 `run.mjs`가 이미 설치돼 있어야 한다 (§27.2).
 
 ---
 
@@ -482,7 +495,8 @@ installer의 기본 모드는 양방향 구성 전체를 설치한다.
 
 1. `skills/codex-bg/`의 전체 runtime인 `SKILL.md`와 `scripts/run.mjs`를 project
    또는 user skill directory로 복사한다. `*.test.*`·`*.spec.*` 테스트 asset은
-   runtime 복사 대상이 아니다.
+   runtime 복사 대상이 아니다. 기본 설치에서는 `skills/hand-bg/`의 runtime도
+   같은 방식으로 복사한다.
 2. 실제 설치에서는 `flock` 아래에서 기존 Codex config를 다시 확인하고 timestamp
    backup한다.
 3. `claude-coder` MCP table을 Codex config에 추가한다.
@@ -493,6 +507,11 @@ Claude → Codex helper만 설치하거나 업데이트할 때는 `--only codex-
 backup한 뒤 교체한다. MCP table이나 Codex config를 변경하지 않으며 Claude executable에는
 의존하지 않는다. installer 자체는 skill source syntax 확인을
 위해 Node.js와 Codex CLI 경로를 요구하며, helper 실행에도 Node.js 20 이상이 필요하다.
+
+손 이어달리기 skill만 설치할 때는 `--only hand-bg`를 사용한다.
+이 mode는 hand-bg runtime 전체를 복사하고(테스트 asset 제외), MCP·Codex config·Claude를
+건드리지 않는다. relay는 손을 띄울 때 형제 codex-bg skill의 `scripts/run.mjs`를 빌리므로,
+그 파일이 설치돼 있지 않으면 시작 전에 거절한다. 기본 설치는 두 skill을 함께 복사한다.
 
 installer가 하지 않는 일:
 
@@ -509,6 +528,7 @@ installer mode별 prerequisite:
 | --- | --- |
 | 기본 전체 설치 | Node.js 20 이상, Codex CLI, Claude Code, Python 3.11 이상 표준 library `tomllib`, 실제 write 시 `flock` |
 | `--only codex-bg` | Node.js 20 이상, Codex CLI, 실제 skill write 시 `flock`; Python·Claude executable 불필요, Codex config/MCP table을 읽거나 변경하지 않음 |
+| `--only hand-bg` | Node.js 20 이상, Codex CLI, 실제 skill write 시 `flock`; codex-bg skill(`run.mjs`)이 같은 skill 디렉터리에 이미 설치돼 있어야 함; Python·Claude executable 불필요 |
 
 먼저 dry-run한다.
 
@@ -558,6 +578,7 @@ Codex config나 `claude-coder` MCP table을 읽거나 변경하지 않으며 Cla
 | 대상 | 기본 위치 |
 | --- | --- |
 | Claude skill runtime | `$PROJECT/.claude/skills/codex-bg/{SKILL.md,scripts/run.mjs}` |
+| 손 이어달리기 skill | `$PROJECT/.claude/skills/hand-bg/{SKILL.md,hand-runner-rules.md,scripts/}` |
 | Codex config | `$CODEX_HOME/config.toml` (`CODEX_HOME` 설정 시), 아니면 `$HOME/.codex/config.toml` |
 | bridge state/log | `$HOME/.local/state/claude-codex-bridge/` |
 
@@ -1891,7 +1912,195 @@ client에서 마지막 wake를 확인해야 한다.
 
 ---
 
-## 27. 설치 완료 판정표
+## 27. 손 이어달리기 (/hand-bg)
+
+`/codex-bg`는 손 한 번을 띄우는 문이다.
+`/hand-bg`는 그 위에 바통을 얹은 문이다 — 문서 하나를 손 주자들이 차례로 잇고 깨며 닫고,
+launcher가 다리마다 새 손을 띄우고 문서 머리의 줄로 수렴을 판정한다.
+발주 좌석은 열고 정하고, 닫는 물량은 고리가 든다.
+이 절이 소유하는 것은 발주 계약과 멈춤 판정과 되돌리기다.
+주자의 일하는 법은 설치되는 `hand-runner-rules.md`가 소유한다.
+
+### 27.1 왜 이렇게 나누는가
+
+| 자리 | 맡는 것 |
+| --- | --- |
+| 발주 좌석 (Claude main) | **연다** — 물음과 범위와 틀을 정하고, 마지막에 **정한다** — 채택·착지·완료 판정과 사용자에게 나가는 최종 문장 |
+| 손 고리 (주자들) | **닫는다** — 재료 수집·설계 세부·구현·시험·반박·놓친 것 찾기·닫기 물량. 맡은 일 안의 판단은 주자가 정하고 결정 기록에 남긴다 |
+| 닫기 앞 검토 좌석 (한 좌석) | 고리가 멈춘 뒤 최종 상태를 한 번 본다 — 대상 전문 읽기·무엇을 봤어야 하는지 스스로 뽑기·판정 셋만 남기고 확인 물량은 손에 준다 |
+| 중간 조율자 | 묶음 여럿이 서로 기대는 캠페인에만 선다. 묶음 하나는 발주 좌석이 직접 고리를 띄운다 |
+
+- **보고를 믿는 정도.** 수렴한 고리가 낸 사실은 참으로 전제하고 다시 확인하지 않는다.
+  사실을 깨는 일은 고리 안에서 끝난다.
+  판단은 고리가 잠정으로 정해 머리에 올리고, 위 좌석에는 방향이 걸린 잠정 판정에 대한 거부권만 남는다 — 뒤집을 것만 처분에 적어 되돌리며, 적지 않은 것은 채택이다.
+  「모른다」고 적힌 것은 모르는 것이다.
+  위 좌석이 원문을 여는 자리는 하드월·비가역 작업·사용자에게 나가는 주장·자기가 직접 고칠 글뿐이다.
+  뒤에 거짓으로 드러난 사실은 교훈으로 기록하고, 되풀이되는 부류는 주자 규칙에 흡수한다.
+- **닫기 앞 한 좌석.** 반박과 놓친 것 찾기의 물량은 깨는 주자가 들고, 고리가 멈춘 뒤에는 독립된 검토 좌석 하나가 반증과 닫을 만한가의 판정을 함께 한다.
+  같은 계열 손끼리의 합의는 독립된 판정이 아니다 — 주자의 「치명 0」은 마감 신호이지 완료 판정이 아니다.
+- **손 몫이 아닌 것.** 자격증명 읽기·계정과 다른 세션 조작·합치기와 push·지침과 최종 문장의 직접 개정(후보만)·공유 서비스와 운영 적용·되돌릴 수 없는 데이터 변경·사용량과 구독 상태 기록·하드월과 주인 몫 결정.
+  목록의 주인은 `hand-runner-rules.md`의 「손 몫이 아닌 것」 절이다.
+  발주마다 되풀이해 적지 않으며, 좌석 판단으로 더 좁히지 않는다.
+- **한 번에 띄운다.** 추가 조사·파악이 필요하면 좌표부터 찾지 않고 사용자 말과 한 줄 메모로 고리를 띄운다.
+  한 번 띄운 고리는 조사 → 설계 → 실행까지 이어 달리고, 어디서 멈춰 보고받을지는 발주자가 일마다 정한다.
+  적지 않으면 실행까지 간다.
+
+### 27.2 설치
+
+기본 설치는 codex-bg와 hand-bg를 함께 복사한다 (§10).
+hand-bg만 따로 설치하려면 codex-bg가 먼저 설치돼 있어야 한다.
+relay는 손 실행을 형제 skill의 `run.mjs`에 맡기기 때문이다.
+두 skill은 같은 skill 디렉터리에 있어야 한다 — 같은 scope로 설치한다는 뜻이다.
+project scope의 codex-bg와 user scope의 hand-bg처럼 scope가 다르면
+`--only hand-bg`가 형제 `run.mjs` 없음으로 거절한다.
+그때는 같은 scope로 다시 설치하거나 launcher의 `--runner`로 runner 경로를 직접 준다 (§27.3).
+
+```bash
+./install.sh --project "$PROJECT" --only hand-bg
+```
+
+수동 설치는 hand-bg 디렉터리 전체를 skill directory로 복사하는 것도 같은 결과다.
+단 `scripts/hand-relay.test.mjs`는 runtime이 아니므로 복사하지 않아도 된다.
+
+```text
+$PROJECT/.claude/skills/
+├─ codex-bg/scripts/run.mjs   (미리 설치돼 있어야 한다)
+└─ hand-bg/
+   ├─ SKILL.md
+   ├─ hand-runner-rules.md
+   └─ scripts/hand-relay.sh (+ 템플릿 둘)
+```
+
+전제는 Node.js 20 이상·`flock`·로그인된 Codex CLI다.
+`--root`는 git 저장소 안의 폴더여야 한다.
+runner는 Codex의 `--skip-git-repo-check`를 넘기지 않으므로 git이 아닌 폴더에서는
+첫 다리가 실패한다 — 그때는 run-dir의 `stderr.log`에 거절 까닭이 남는다 (§27.4).
+helper health(버전·로그인 확인)는 launcher가 띄우기 전에 먼저 확인하며, 실패하면 문서를 만들지 않고 멈춘다.
+
+### 27.3 띄우기
+
+고리는 문서 하나로 이어진다.
+문서는 relay 홈(기본 `~/.local/state/hand-relay/<이름>/doc.md`)에 생기며 `HAND_RELAY_HOME`으로 바꿀 수 있다.
+
+먼저 사용자 원문을 파일로 적는다.
+launcher는 세션 기록에서 자동으로 뽑지 않으므로 이 파일이 원문의 사본이 된다.
+
+```text
+# words.txt 예시
+이 기능의 실패 모양을 조사해서 고쳐 달라.
+운영 중에는 재현되지 않고 시험에서만 보인다.
+```
+
+한 줄 메모는 손이 스스로 알 수 없는 것만 싣는다 — 범위를 가르는 말과 사용자가 정해 둔 선.
+좌표와 방법은 싣지 않는다.
+
+```bash
+bash "$PROJECT/.claude/skills/hand-bg/scripts/hand-relay.sh" login-failure-fix 실행 \
+  "어느 환경에서 재현되는지까지" \
+  --root "$PROJECT" \
+  --words-file "$HOME/words.txt"
+```
+
+user scope(`--skill-scope user`)로 설치했다면 경로는 `$HOME/.claude/skills/hand-bg/scripts/hand-relay.sh`다.
+
+| 값 | 뜻 |
+| --- | --- |
+| 단계 낱말 `조사`·`설계`·`실행` | 멈출 단계. `조사`·`설계`는 read-only 실행, `실행`은 쓰기 실행. 생략하면 `실행` |
+| `--root <DIR>` | 손이 일할 작업 폴더 절대경로 (필수, git 저장소 안의 폴더 — §27.2). launcher는 작업 사본을 열지 않으므로 되돌릴 수 있는 가지나 사본을 미리 마련해 두는 것은 발주자의 몫이다 |
+| `--words-file <FILE>` | 사용자 원문 파일 (필수, 비어 있지 않아야 함) |
+| `--min-legs N` / `--max-legs N` | 수렴 하한·다리 상한. 기본 5 / 20. 명시한 상한이 하한보다 작으면 하한은 상한으로 줄어든다. 수렴에는 깨는 다리 둘이 내리 0이어야 하므로 하한을 1·2로 낮춰도 실제로는 세 다리부터 수렴한다 (§27.4) |
+| `--sandbox MODE` | 단계 기본값을 덮는다. 기본은 조사·설계 `read-only`, 실행 `danger-full-access` |
+| `--model ID` / `--timeout-seconds N` | runner로 그대로 넘긴다. `--timeout-seconds`는 runner 상한 2147483초 이하만 받는다. 생략하면 Codex 설정과 runner 기본 6시간 승계 |
+| `--runner <run.mjs>` | codex-bg runner 경로를 바꾼다. 기본은 형제 skill의 `scripts/run.mjs` (`HAND_RELAY_RUNNER` 환경변수도 가능) |
+| `--rules <FILE>` | 주자 규칙 경로를 바꾼다. 기본은 `$ROOT/.claude/skills/hand-bg/hand-runner-rules.md`, 없으면 설치된 skill 옆 파일 |
+
+단계 기본값이 실행에서 `danger-full-access`인 까닭은 relay 문서가 작업 폴더 밖의 relay 홈에 있어
+`workspace-write`로는 주자가 그 문서를 고칠 수 없기 때문이다.
+relay 홈을 작업 폴더 안이나 쓰기 가능한 위치에 두고 좁은 상자를 원하면 `--sandbox workspace-write`를 명시한다.
+어떤 상자를 고르든 그 선택이 수정 권한을 넓히는 근거가 되지는 않는다 — 쓰기 범위는 prompt와 주자 규칙이 정한다.
+
+띄우는 법은 Claude의 tracked 백그라운드 Bash 하나다.
+일반 셸의 `&`나 `nohup`는 더하지 않으며, 띄우는 동안 다른 일을 계속한다.
+
+### 27.4 읽기와 멈춤 판정
+
+문서는 읽는 이로 나눈 칸들로 이뤄진다.
+
+| 칸 | 고치는 이 |
+| --- | --- |
+| 「사용자 원문」·「발주자 메모」 | 고정. launcher만 쓴다 |
+| 「지금 상태」 머리 | 매 다리 끝 주자가 다시 쓴다. 위 좌석이 읽는 면이다 |
+| 본문 | 주자들이 잇는다. 완성본으로 두며 과정은 `raw/`에 둔다 |
+| 결정·교정·물음 칸 | 덧붙이기만 한다 |
+| 「발주자 처분」 | 발주자와 닫기 앞 검토자만 쓴다 |
+
+머리 첫 줄은 수렴 판정의 입력이다.
+
+```text
+relay: leg=<n> found_fatal=<n> fatal_open=<n> more=<yes|no>
+```
+
+launcher는 이 줄로 다리를 잇고 멈춤을 판정한다.
+
+| `stop=` | 뜻과 다음 행동 |
+| --- | --- |
+| `converged` | 하한을 채우고 깨는 다리 둘이 내리 치명 0이며 마지막 다리가 `more=no`이다. 문서가 보고 재료다 |
+| `cap` | 상한에 닿았다. 수렴이 아니다 — 머리를 읽고 이어 띄울지 정한다 |
+| `stuck` | 같은 치명이 세 다리 연속 줄지 않았다. 머리를 읽고 고칠 모양을 처분에 적어 잇는다 |
+| `failed:leg<n>` | 그 다리의 손 실행이 실패했다. run-dir의 `status.json`·`result.md`를 읽고 원인을 고친다 |
+| `missing_relay_line:leg<n>` | 주자가 머리 줄을 제대로 고치지 않았다. 같은 이름으로 다시 띄운다 |
+
+돌아오면 마지막 줄 `RELAY_DONE …`과 문서 머리만 읽는 것이 기본이다.
+머리의 「잠정으로 정한 것」은 고리가 위에 묻지 않고 정해 끝까지 간 판단이며, 방향이 걸린 것만 보고 뒤집을 것만 처분으로 되돌린다.
+방향을 주거나 넓힐 때는 「발주자 처분」에 덧붙이고 같은 이름으로 다시 띄운다.
+주자가 가장 새 처분을 먼저 읽으며, 다리 번호는 이어지고 시작 사본은 보존된다.
+주자가 도는 동안 문서의 다른 칸은 고치지 않는다.
+
+실패 모양은 세 가지다.
+같은 이름이 돌고 있으면 exit 75이며 겹쳐 띄우지 않는다.
+인자 오류(필수 플래그 누락·빈 원문 파일·템플릿 없음·runner 없음·health 실패)는 exit 2이며 문서가 생기기 전에 실패하면 문서도 생기지 않는다.
+다리 실패와 머리 줄 누락은 nonzero로 끝나고 `relay-done.txt`에 `stop=`이 남는다.
+중단된 고리는 같은 이름으로 다시 띄워 잇는다.
+launcher만 죽고 그 다리의 손이 남으면 그 손이 끝날 때까지 exit 75가 이어진다 — `.lock`을 든 프로세스가 남아 있는지 확인하고 기다린다.
+
+### 27.5 시험
+
+가짜 손으로 고리 한 바퀴가 도는 시험은 모델을 호출하지 않는다.
+가짜 runner가 다리마다 머리 줄을 고치고, launcher가 하한과 깨는 다리 두 번으로 수렴하는지 본다.
+머리 줄을 고치지 않는 가짜 손과 실패하는 가짜 손도 함께 본다.
+
+```bash
+cd "$BRIDGE_REPO"
+node --test skills/hand-bg/scripts/hand-relay.test.mjs
+```
+
+실제 손으로 한 번 돌려 보는 절차는 같은 launcher에 작은 일 하나를 맡기는 것이다.
+하한과 상한을 3으로 맞추면 깨는 다리 둘의 0과 `more=no`으로 세 다리 만에 닫힌다.
+모델 호출이 다리마다 일어나므로 작은 범위에서만 시험한다.
+
+```bash
+# words.txt에 작은 요청 한 문장을 적어 둔 뒤
+bash skills/hand-bg/scripts/hand-relay.sh smoke-relay 실행 "작은 시험" \
+  --root "$PROJECT" --words-file "$HOME/words.txt" \
+  --max-legs 3 --min-legs 3
+# 마지막 줄 RELAY_DONE ... stop=converged 를 확인한다
+```
+
+### 27.6 되돌리기
+
+- **설치 되돌리기.** installer는 바뀌는 파일을 timestamp backup(`<파일>.bak.<시각>`)으로 남긴다.
+  되돌릴 때는 바뀐 파일의 backup을 원래 이름으로 되돌린다.
+  hand-bg가 이번 설치로 새로 생긴 것이라면 그 디렉터리를 지운다.
+  codex-bg만 되돌릴 때도 같은 규칙이다 (§22).
+- **방향 되돌리기.** 「발주자 처분」에 뒤집을 판정을 적고 같은 이름으로 다시 띄운다.
+  주자가 새 처분을 읽고 그 위에서 다시 잇는다.
+  시작 사본 `snap-before-1.md`는 처음 문서 그대로 남아 있어 무엇이 바뀌었는지 대조할 수 있다.
+- **고리 산출 지우기.** relay 홈의 해당 이름 디렉터리를 지운다.
+  다리별 run-dir 산출물(`runs/`)과 prompt 사본이 함께 사라지므로 증거가 필요하면 먼저 복사한다.
+- **작업 폴더의 변경.** 실행 단계에서 손이 `--root`에 쓴 변경은 버전 관리로 되돌린다.
+  launcher는 작업 사본을 열거나 commit하지 않으므로 되돌리는 길도 발주자가 마련한 가지·사본에서 나온다.
+
+## 28. 설치 완료 판정표
 
 아래를 모두 확인해야 설치 완료다.
 
@@ -1913,6 +2122,8 @@ client에서 마지막 wake를 확인해야 한다.
 - [ ] write mode 전에 dirty worktree와 sandbox를 확인한다.
 - [ ] app-server가 필요하면 idle probe를 통과한다.
 - [ ] busy delivery가 필요하면 busy probe도 통과한다.
+- [ ] hand-bg를 설치했다면 새 Claude session에서 `/hand-bg` skill이 발견되고 같은 skill 디렉터리의 형제 codex-bg `scripts/run.mjs`가 있다.
+- [ ] `node --test skills/hand-bg/scripts/hand-relay.test.mjs`가 모델 호출 없이 통과한다.
 - [ ] credential과 audit log가 git에 들어가지 않는다.
 
 이 판정표에서 reverse MCP live smoke와 helper의 새 artifact·tracked Bash 완료 확인이

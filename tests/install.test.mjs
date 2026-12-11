@@ -356,7 +356,7 @@ test("only mode ignores missing reverse bridge sources", (t) => {
 });
 
 test("BOTH mode rejects config paths overlapping skill runtime directories before writes", (t) => {
-  const cases = ["skill-file", "runner", "scripts-dir"];
+  const cases = ["skill-file", "runner", "scripts-dir", "handbg-file"];
   for (const kind of cases) {
     const options = prepare(t, "target-overlap-" + kind, { claude: true });
     const destination = skillDestination(options);
@@ -368,6 +368,10 @@ test("BOTH mode rejects config paths overlapping skill runtime directories befor
       fs.writeFileSync(config, configBefore);
     } else if (kind === "runner") {
       config = path.join(destination, "scripts", "run.mjs");
+      fs.mkdirSync(path.dirname(config), { recursive: true });
+      fs.writeFileSync(config, configBefore);
+    } else if (kind === "handbg-file") {
+      config = path.join(handBgDestination(options), "SKILL.md");
       fs.mkdirSync(path.dirname(config), { recursive: true });
       fs.writeFileSync(config, configBefore);
     } else {
@@ -760,4 +764,79 @@ test("concurrent only installers preserve one backup and unrelated files", async
   assert.equal(fs.readdirSync(destination).filter((name) => name.startsWith("SKILL.md.bak.")).length, 1);
   const lockDir = coordinationDirectory();
   assert.equal(fs.statSync(lockDir).mode & 0o777, 0o700);
+});
+
+function runOnlyHandBg(fixture, options, extra = []) {
+  return runInstaller(
+    fixture,
+    [
+      "--project", options.project,
+      "--codex-config", options.config,
+      "--only", "hand-bg",
+      ...extra,
+    ],
+    options,
+  );
+}
+
+function handBgDestination(options) {
+  return path.join(options.project, ".claude", "skills", "hand-bg");
+}
+
+test("only hand-bg refuses before codex-bg is installed", (t) => {
+  const options = prepare(t, "handbg-nosibling");
+  const result = runOnlyHandBg(options, options);
+  assert.equal(result.status, 66, resultText(result));
+  assert.match(result.stderr, /hand-bg needs the codex-bg skill installed first/);
+  assert.equal(fs.existsSync(handBgDestination(options)), false);
+});
+
+test("only hand-bg installs the relay skill after codex-bg and excludes test assets", (t) => {
+  const options = prepare(t, "handbg-only");
+  const configBefore = "user-config = true\n";
+  fs.mkdirSync(path.dirname(options.config), { recursive: true });
+  fs.writeFileSync(options.config, configBefore);
+
+  assert.equal(runOnly(options, options).status, 0);
+  const result = runOnlyHandBg(options, options);
+  assert.equal(result.status, 0, resultText(result));
+  assert.match(result.stdout, /skill installed\/updated: hand-bg/);
+
+  const destination = handBgDestination(options);
+  const source = path.join(options.root, "skills", "hand-bg");
+  for (const relative of [
+    "SKILL.md",
+    "hand-runner-rules.md",
+    path.join("scripts", "hand-relay.sh"),
+    path.join("scripts", "hand-relay-first.tmpl"),
+    path.join("scripts", "hand-relay-next.tmpl"),
+  ]) {
+    assert.equal(read(path.join(destination, relative)), read(path.join(source, relative)), relative);
+  }
+  assert.equal((fs.statSync(path.join(destination, "scripts", "hand-relay.sh")).mode & 0o111) !== 0, true);
+  assert.equal(fs.existsSync(path.join(destination, "scripts", "hand-relay.test.mjs")), false);
+  assert.deepEqual(
+    listFiles(destination).filter((file) => /\.(test|spec)\./.test(path.basename(file))),
+    [],
+  );
+  assert.equal(read(options.config), configBefore);
+  assert.equal(fs.existsSync(path.join(options.home, ".local")), false);
+
+  const again = runOnlyHandBg(options, options);
+  assert.equal(again.status, 0, resultText(again));
+  assert.equal(fs.readdirSync(destination).filter((name) => name.includes(".bak.")) .length, 0);
+});
+
+test("default install copies hand-bg beside codex-bg", (t) => {
+  const options = prepare(t, "handbg-both", { claude: true });
+  const result = runBoth(options, options);
+  assert.equal(result.status, 0, resultText(result));
+  assert.equal(
+    read(path.join(handBgDestination(options), "SKILL.md")),
+    read(path.join(options.root, "skills", "hand-bg", "SKILL.md")),
+  );
+  assert.equal(
+    fs.existsSync(path.join(skillDestination(options), "scripts", "run.mjs")),
+    true,
+  );
 });

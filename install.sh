@@ -11,10 +11,11 @@ Options:
   --codex-config PATH   Codex config 경로 (기본: $CODEX_HOME/config.toml 또는 ~/.codex/config.toml)
   --skill-scope SCOPE   project 또는 user (기본: project)
   --only codex-bg       Claude -> Codex skill만 설치/update (MCP config는 바꾸지 않음)
+  --only hand-bg        손 이어달리기 skill만 설치/update (codex-bg skill이 이미 설치돼 있어야 함)
   --dry-run             파일을 바꾸지 않고 계획만 출력
   -h, --help            도움말
 
-기본 설치는 skill과 claude-coder MCP를 함께 설정한다.
+기본 설치는 codex-bg·hand-bg skill과 claude-coder MCP를 함께 설정한다.
 이 installer는 CLI를 설치하거나 로그인하지 않는다.
 기존 claude-coder MCP table이 있으면 덮어쓰지 않고 중단한다.
 EOF
@@ -113,15 +114,23 @@ if [[ "$SKILL_SCOPE" != "project" && "$SKILL_SCOPE" != "user" ]]; then
   echo "--skill-scope must be project or user" >&2
   exit 64
 fi
-if [[ -n "$ONLY" && "$ONLY" != "codex-bg" ]]; then
-  echo "--only must be codex-bg" >&2
+if [[ -n "$ONLY" && "$ONLY" != "codex-bg" && "$ONLY" != "hand-bg" ]]; then
+  echo "--only must be codex-bg or hand-bg" >&2
   exit 64
 fi
 
 MODE="both"
-if [[ "$ONLY" == "codex-bg" ]]; then
+if [[ -n "$ONLY" ]]; then
   MODE="only"
 fi
+# Which skills this run installs. The default (MODE=both) installs
+# codex-bg, hand-bg, and the MCP; --only narrows to one skill.
+INSTALL_CODEX_BG=1
+INSTALL_HAND_BG=0
+case "$ONLY" in
+  hand-bg) INSTALL_CODEX_BG=0; INSTALL_HAND_BG=1 ;;
+  "") INSTALL_HAND_BG=1 ;;
+esac
 
 ROOT="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 MCP_WRAPPER="$ROOT/bridge/claude-coder-mcp/run.sh"
@@ -137,6 +146,13 @@ else
   SKILL_ROOT="$HOME_DIR"
 fi
 SKILL_DEST="$SKILL_DEST_DIR/SKILL.md"
+HAND_BG_SOURCE_DIR="$ROOT/skills/hand-bg"
+HAND_BG_DEST_DIR="$(dirname -- "$SKILL_DEST_DIR")/hand-bg"
+# Every mode shares one coordination lock keyed on the skills directory
+# itself, so a default install and an --only install (which write
+# overlapping runtime trees) serialize against each other instead of
+# racing under different lock files.
+SKILL_LOCK_PATH="$(dirname -- "$SKILL_DEST_DIR")"
 STATE_DIR="$HOME_DIR/.local/state/claude-codex-bridge"
 
 NODE_BIN="$(command -v node || true)"
@@ -197,6 +213,53 @@ if (( ! SKILL_RUNTIME_HAS_RUN )); then
   exit 66
 fi
 
+# hand-bg rides the same runtime-file rules as codex-bg: every file in
+# the skill directory except test directories and *.test.*/*.spec.*.
+HAND_BG_RUNTIME_FILES=()
+HAND_BG_RELAY_SOURCE="$HAND_BG_SOURCE_DIR/scripts/hand-relay.sh"
+if (( INSTALL_HAND_BG )); then
+  if [[ ! -d "$HAND_BG_SOURCE_DIR" || ! -f "$HAND_BG_SOURCE_DIR/SKILL.md" || ! -f "$HAND_BG_SOURCE_DIR/hand-runner-rules.md" || ! -f "$HAND_BG_RELAY_SOURCE" || ! -f "$HAND_BG_SOURCE_DIR/scripts/hand-relay-first.tmpl" || ! -f "$HAND_BG_SOURCE_DIR/scripts/hand-relay-next.tmpl" ]]; then
+    echo "hand-bg installer assets are missing; run this script from a complete poketball1/public clone" >&2
+    exit 66
+  fi
+  if [[ -L "$HAND_BG_SOURCE_DIR" || -L "$HAND_BG_SOURCE_DIR/SKILL.md" || -L "$HAND_BG_SOURCE_DIR/hand-runner-rules.md" || -L "$HAND_BG_RELAY_SOURCE" ]]; then
+    echo "hand-bg installer assets may not be symbolic links: $HAND_BG_SOURCE_DIR" >&2
+    exit 66
+  fi
+  mapfile -d '' HAND_BG_RUNTIME_FILES < <(
+    find "$HAND_BG_SOURCE_DIR" \
+      \( -type d \( -name tests -o -name test \) -prune \) -o \
+      \( -type f ! -name '*.test.*' ! -name '*.spec.*' -print0 \)
+  )
+  if (( ${#HAND_BG_RUNTIME_FILES[@]} == 0 )); then
+    echo "hand-bg runtime assets are missing: $HAND_BG_SOURCE_DIR" >&2
+    exit 66
+  fi
+  HAND_BG_RUNTIME_HAS_RELAY=0
+  for hand_bg_file in "${HAND_BG_RUNTIME_FILES[@]}"; do
+    if [[ "$hand_bg_file" == "$HAND_BG_RELAY_SOURCE" ]]; then
+      HAND_BG_RUNTIME_HAS_RELAY=1
+    fi
+    if [[ ! -r "$hand_bg_file" ]]; then
+      echo "hand-bg source is not readable: $hand_bg_file" >&2
+      exit 66
+    fi
+  done
+  if (( ! HAND_BG_RUNTIME_HAS_RELAY )); then
+    echo "hand-bg runtime entry is missing from the runtime asset set: $HAND_BG_RELAY_SOURCE" >&2
+    exit 66
+  fi
+  # hand-bg alone is useless without its runner: the relay spawns
+  # hands through the sibling codex-bg skill's run.mjs, so that file
+  # must already be installed at the destination.
+  if [[ "$ONLY" == "hand-bg" ]]; then
+    if [[ ! -f "$(dirname -- "$SKILL_DEST_DIR")/codex-bg/scripts/run.mjs" ]]; then
+      echo "hand-bg needs the codex-bg skill installed first (missing $(dirname -- "$SKILL_DEST_DIR")/codex-bg/scripts/run.mjs); install codex-bg before --only hand-bg" >&2
+      exit 66
+    fi
+  fi
+fi
+
 if [[ "$MODE" == "both" ]]; then
   mapfile -d '' BRIDGE_MJS_FILES < <(find "$ROOT/bridge" -type f -name '*.mjs' -print0)
   REQUIRED_BRIDGE_FILES=(
@@ -230,6 +293,13 @@ for skill_file in "${SKILL_RUNTIME_FILES[@]}"; do
     check_node_syntax "$skill_file"
   fi
 done
+
+if (( INSTALL_HAND_BG )); then
+  if ! bash -n "$HAND_BG_RELAY_SOURCE"; then
+    echo "source syntax check failed: $HAND_BG_RELAY_SOURCE" >&2
+    exit 65
+  fi
+fi
 
 if [[ "$MODE" == "both" ]]; then
   if ! bash -n "$MCP_WRAPPER"; then
@@ -354,10 +424,35 @@ validate_skill_targets() {
   done
 }
 
+validate_hand_bg_targets() {
+  (( INSTALL_HAND_BG )) || return 0
+  local hand_bg_file relative_file destination_file
+  check_no_symlink_below_root "$SKILL_ROOT" "$HAND_BG_DEST_DIR"
+  if [[ -e "$HAND_BG_DEST_DIR" && ! -d "$HAND_BG_DEST_DIR" ]]; then
+    echo "hand-bg target path is not a directory: $HAND_BG_DEST_DIR" >&2
+    exit 73
+  fi
+  for hand_bg_file in "${HAND_BG_RUNTIME_FILES[@]}"; do
+    relative_file="${hand_bg_file#"$HAND_BG_SOURCE_DIR"/}"
+    destination_file="$HAND_BG_DEST_DIR/$relative_file"
+    check_no_symlink_below_root "$SKILL_ROOT" "$destination_file"
+    if [[ -L "$destination_file" ]]; then
+      echo "hand-bg target path contains a symbolic link; refusing to follow: $destination_file" >&2
+      exit 73
+    fi
+    if [[ -e "$destination_file" && ! -f "$destination_file" ]]; then
+      echo "hand-bg target is not a regular file: $destination_file" >&2
+      exit 73
+    fi
+    check_parent_paths "$destination_file"
+  done
+}
+
 if [[ "$MODE" == "both" ]]; then
   validate_config_target
 fi
 validate_skill_targets
+validate_hand_bg_targets
 if [[ "$MODE" == "both" ]]; then
   validate_state_target
 fi
@@ -543,8 +638,12 @@ validate_target_layout() {
   [[ "$MODE" == "both" ]] || return 0
 
   local config_canonical runtime_dir runtime_canonical
+  local -a runtime_dirs=("$SKILL_DEST_DIR" "$STATE_DIR" "$LOCK_DIR")
+  if (( INSTALL_HAND_BG )); then
+    runtime_dirs+=("$HAND_BG_DEST_DIR")
+  fi
   config_canonical="$(canonical_path "$CODEX_CONFIG")"
-  for runtime_dir in "$SKILL_DEST_DIR" "$STATE_DIR" "$LOCK_DIR"; do
+  for runtime_dir in "${runtime_dirs[@]}"; do
     runtime_canonical="$(canonical_path "$runtime_dir")"
     if paths_overlap "$config_canonical" "$runtime_canonical"; then
       die 73 "Codex config path overlaps installer-owned runtime directory: $CODEX_CONFIG"
@@ -628,30 +727,42 @@ echo "project:       $PROJECT"
 if [[ "$MODE" == "both" ]]; then
   echo "codex config:  $CODEX_CONFIG"
 else
-  echo "codex config:  $CODEX_CONFIG (unchanged; --only codex-bg)"
+  echo "codex config:  $CODEX_CONFIG (unchanged; --only $ONLY)"
 fi
 echo "skill target:  $SKILL_DEST"
+if (( INSTALL_HAND_BG )); then
+  echo "hand-bg target: $HAND_BG_DEST_DIR/SKILL.md"
+fi
 if [[ "$MODE" == "both" ]]; then
   echo "MCP wrapper:   $MCP_WRAPPER"
 fi
 echo "state dir:     $STATE_DIR"
 
 if ((DRY_RUN)); then
-  printf '\n--- skill files that would be installed ---\n'
-  for skill_file in "${SKILL_RUNTIME_FILES[@]}"; do
-    relative_file="${skill_file#"$SKILL_SOURCE_DIR"/}"
-    printf '%s -> %s\n' "$skill_file" "$SKILL_DEST_DIR/$relative_file"
-  done
+  if (( INSTALL_CODEX_BG )); then
+    printf '\n--- skill files that would be installed ---\n'
+    for skill_file in "${SKILL_RUNTIME_FILES[@]}"; do
+      relative_file="${skill_file#"$SKILL_SOURCE_DIR"/}"
+      printf '%s -> %s\n' "$skill_file" "$SKILL_DEST_DIR/$relative_file"
+    done
+  fi
+  if (( INSTALL_HAND_BG )); then
+    printf '\n--- hand-bg files that would be installed ---\n'
+    for hand_bg_file in "${HAND_BG_RUNTIME_FILES[@]}"; do
+      relative_file="${hand_bg_file#"$HAND_BG_SOURCE_DIR"/}"
+      printf '%s -> %s\n' "$hand_bg_file" "$HAND_BG_DEST_DIR/$relative_file"
+    done
+  fi
   if [[ "$MODE" == "both" ]]; then
     printf '\n--- config block that would be appended ---\n%s\n' "$CONFIG_BLOCK"
   else
-    printf '\n--- Codex MCP config remains unchanged (--only codex-bg) ---\n'
+    printf '\n--- Codex MCP config remains unchanged (--only %s) ---\n' "$ONLY"
   fi
   exit 0
 fi
 
 ensure_lock_dir
-SKILL_LOCK_KEY="$(canonical_path "$SKILL_DEST_DIR")"
+SKILL_LOCK_KEY="$(canonical_path "$SKILL_LOCK_PATH")"
 if [[ "$MODE" == "both" ]]; then
   CONFIG_LOCK_KEY="$(canonical_path "$CODEX_CONFIG")"
   if [[ "$SKILL_LOCK_KEY" == "$CONFIG_LOCK_KEY" ]]; then
@@ -677,6 +788,7 @@ if [[ "$MODE" == "both" ]]; then
   validate_config_target
 fi
 validate_skill_targets
+validate_hand_bg_targets
 if [[ "$MODE" == "both" ]]; then
   validate_state_target
   validate_target_layout
@@ -729,6 +841,25 @@ install_skill_runtime() {
   done
 }
 
+install_hand_bg_runtime() {
+  (( INSTALL_HAND_BG )) || return 0
+  local hand_bg_file relative_file destination_file backup
+  mkdir -p -- "$HAND_BG_DEST_DIR"
+  for hand_bg_file in "${HAND_BG_RUNTIME_FILES[@]}"; do
+    relative_file="${hand_bg_file#"$HAND_BG_SOURCE_DIR"/}"
+    destination_file="$HAND_BG_DEST_DIR/$relative_file"
+    mkdir -p -- "$(dirname -- "$destination_file")"
+    if [[ -f "$destination_file" ]]; then
+      if skill_files_equal "$hand_bg_file" "$destination_file"; then
+        continue
+      fi
+      backup="$(backup_and_report "$destination_file")"
+      echo "hand-bg backup:  $backup"
+    fi
+    cp -p -- "$hand_bg_file" "$destination_file"
+  done
+}
+
 write_mcp_config() {
   local backup tmp_config
   mkdir -p -- "$(dirname -- "$CODEX_CONFIG")"
@@ -752,15 +883,19 @@ if [[ "$MODE" == "both" ]]; then
   mkdir -p -- "$STATE_DIR"
   chmod 700 -- "$STATE_DIR"
   install_skill_runtime
+  install_hand_bg_runtime
   write_mcp_config
 else
-  install_skill_runtime
+  if (( INSTALL_CODEX_BG )); then
+    install_skill_runtime
+  fi
+  install_hand_bg_runtime
 fi
 
 echo
 echo "installed successfully"
 if [[ "$MODE" == "only" ]]; then
-  echo "skill installed/updated: codex-bg"
+  echo "skill installed/updated: $ONLY"
   echo "Codex MCP config was not changed"
   exit 0
 fi
@@ -769,3 +904,4 @@ echo "2) start Codex again inside: $PROJECT"
 echo "3) run: codex mcp get claude-coder"
 echo "4) ask Codex to call claude_health"
 echo "5) in a new Claude Code session, invoke /codex-bg for the Claude -> Codex smoke test"
+echo "6) to relay a task through successive hands, invoke /hand-bg (see README 손 이어달리기 절)"
